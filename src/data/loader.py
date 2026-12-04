@@ -22,6 +22,44 @@ from src.config import RATING_NAMES, SECTOR_NAMES, DayCount
 from src.data.world import BondUniverse, TradeTape
 
 _SECTOR_MAP = {name.lower(): idx for idx, name in enumerate(SECTOR_NAMES)}
+_SECTOR_ALIASES: dict[str, int] = {
+    "finance": 0,
+    "financial": 0,
+    "financial services": 0,
+    "bank": 0,
+    "banking": 0,
+    "banks": 0,
+    "insurance": 0,
+    "industrial": 1,
+    "manufacturing": 1,
+    "aerospace": 1,
+    "defense": 1,
+    "transport": 1,
+    "transportation": 1,
+    "oil & gas": 2,
+    "oil and gas": 2,
+    "oil": 2,
+    "gas": 2,
+    "petroleum": 2,
+    "utility": 3,
+    "power": 3,
+    "electric": 3,
+    "water": 3,
+    "tech": 4,
+    "it": 4,
+    "software": 4,
+    "hardware": 4,
+    "semiconductors": 4,
+    "telecom": 4,
+    "communications": 4,
+    "health care": 5,
+    "health": 5,
+    "pharma": 5,
+    "pharmaceuticals": 5,
+    "biotech": 5,
+    "medical": 5,
+}
+_SECTOR_LOOKUP = {**_SECTOR_ALIASES, **_SECTOR_MAP}
 _RATING_MAP = {name.lower(): idx for idx, name in enumerate(RATING_NAMES)}
 _VALID_DAY_COUNTS: tuple[DayCount, ...] = ("ACT/365", "ACT/360", "30/360")
 
@@ -74,6 +112,18 @@ def _parse_category_value(val: Any, mapping: dict[str, int], max_idx: int) -> in
     return mapping.get(key)
 
 
+def _parse_sector_with_fallback(
+    val: Any, default_sector_idx: int | None
+) -> tuple[int | None, bool]:
+    """Resolve sector codes/names/aliases; map unknown sectors only if fallback is enabled."""
+    code = _parse_category_value(val, _SECTOR_LOOKUP, len(SECTOR_NAMES) - 1)
+    if code is not None:
+        return code, False
+    if default_sector_idx is not None:
+        return default_sector_idx, True
+    return None, False
+
+
 def _parse_rating_with_notches(
     val: Any, default_rating_idx: int
 ) -> tuple[int, bool]:
@@ -112,12 +162,21 @@ def load_csv_world_with_report(
     trades_csv: str | Path,
     day_count: DayCount = "ACT/365",
     default_unknown_rating: str = "CCC",
+    default_unknown_sector: str | None = None,
 ) -> tuple[BondUniverse, TradeTape, LoadReport]:
     """Load CSV files, normalizing ratings and quarantining invalid bond/trade rows."""
     default_rat_key = default_unknown_rating.strip().lower().rstrip("+-")
     if default_rat_key not in _RATING_MAP:
         raise ValueError(f"Invalid default_unknown_rating '{default_unknown_rating}'")
     default_rating_idx = _RATING_MAP[default_rat_key]
+
+    default_sector_idx: int | None = None
+    if default_unknown_sector is not None:
+        default_sector_idx = _parse_category_value(
+            default_unknown_sector, _SECTOR_LOOKUP, len(SECTOR_NAMES) - 1
+        )
+        if default_sector_idx is None:
+            raise ValueError(f"Invalid default_unknown_sector '{default_unknown_sector}'")
 
     bonds_df = pd.read_csv(bonds_csv)
     trades_df = pd.read_csv(trades_csv)
@@ -158,11 +217,12 @@ def load_csv_world_with_report(
         if issuer is None:
             reasons.append("invalid_issuer_id")
 
-        sec = _parse_category_value(row["sector"], _SECTOR_MAP, len(SECTOR_NAMES) - 1)
+        sec, sec_low_ev = _parse_sector_with_fallback(row["sector"], default_sector_idx)
         if sec is None:
             reasons.append("invalid_sector")
 
-        rat, is_low_ev = _parse_rating_with_notches(row["rating"], default_rating_idx)
+        rat, rat_low_ev = _parse_rating_with_notches(row["rating"], default_rating_idx)
+        is_low_ev = sec_low_ev or rat_low_ev
 
         tenor = _parse_float_field(row["tenor_years"])
         if tenor is None or tenor <= 0.0:
@@ -213,8 +273,8 @@ def load_csv_world_with_report(
         )
     if low_evidence_ids:
         warnings.warn(
-            f"Mapped {len(low_evidence_ids)} bond(s) with NR/unknown rating to "
-            f"{default_unknown_rating} (flagged low-evidence)",
+            f"Mapped {len(low_evidence_ids)} bond(s) with NR/unknown rating or sector "
+            "to fallback (flagged low-evidence)",
             UserWarning,
             stacklevel=2,
         )
@@ -312,6 +372,7 @@ def load_csv_world(
     trades_csv: str | Path,
     day_count: DayCount = "ACT/365",
     default_unknown_rating: str = "CCC",
+    default_unknown_sector: str | None = None,
 ) -> tuple[BondUniverse, TradeTape]:
     """Load observable bonds and trades CSV files into `(BondUniverse, TradeTape)`."""
     universe, trades, _ = load_csv_world_with_report(
@@ -319,5 +380,6 @@ def load_csv_world(
         trades_csv,
         day_count=day_count,
         default_unknown_rating=default_unknown_rating,
+        default_unknown_sector=default_unknown_sector,
     )
     return universe, trades
