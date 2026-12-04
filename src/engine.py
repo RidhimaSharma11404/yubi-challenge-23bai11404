@@ -121,6 +121,7 @@ class EngineState:
         self.cal_sd_history: list[float] = []
         self.tag_high_sd_bps: float = cfg.tags.default_high_sd_bps
         self.tag_low_sd_bps: float = cfg.tags.default_low_sd_bps
+        self.quarantined_prints: int = 0
 
     def observable_bucket(self, bond_idx: int, t: float) -> BucketName:
         """Compute liquidity bucket strictly from observable trade history `< t`."""
@@ -557,6 +558,20 @@ def build_snapshot_for_quote(state: EngineState, q: Quote) -> np.ndarray:
     )
 
 
+def _is_outlier_print(
+    state: EngineState, issued_quote: Quote | None, spread_bps: float
+) -> bool:
+    pg = state.cfg.print_guard
+    if not pg.enabled or issued_quote is None or not math.isfinite(issued_quote.mu_a):
+        return False
+    b_state = state.conformal.buckets[issued_quote.bucket]
+    if len(b_state.scores) < pg.min_conformal_scores:
+        return False
+    sd_safe = max(issued_quote.sd_p, 1.0) if math.isfinite(issued_quote.sd_p) else 1.0
+    limit = max(pg.min_abs_deviation_bps, pg.sd_multiplier * sd_safe)
+    return abs(spread_bps - issued_quote.mu_a) > limit
+
+
 def observe(
     state: EngineState,
     trade: TradeEvent,
@@ -574,6 +589,11 @@ def observe(
         raise LookaheadError(
             f"Out-of-order trade timestamp {ts} < max_observed_ts {state.max_observed_ts}"
         )
+
+    if _is_outlier_print(state, issued_quote, sp):
+        state.quarantined_prints += 1
+        state.max_observed_ts = max(state.max_observed_ts, ts)
+        return
 
     # 1. Update conformal ACI using the interval that was ACTUALLY issued
     if issued_quote is not None:
