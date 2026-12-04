@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools==80.9.0", "wheel==0.46.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yubi-challenge-fairmark"
+version = "0.1.0"
+description = "FairMark-HB: Illiquid Bond Valuation & Adaptive Conformal Uncertainty Calibration"
+readme = "README.md"
+requires-python = "==3.12.*"
+dependencies = [
+    "lightgbm==4.7.0",
+    "numpy==2.5.5",
+    "pandas==3.1.2",
+    "scikit-learn==1.9.1",
+    "scipy==1.18.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "hypothesis==6.170.28",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+ui = [
+    "streamlit==1.68.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "slow: slow statistical and adversarial stress tests (run via make test-slow or CI)",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+strict = false
