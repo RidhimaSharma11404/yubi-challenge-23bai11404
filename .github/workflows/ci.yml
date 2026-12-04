@@ -1,0 +1,27 @@
+name: FairMark-HB CI
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  docker-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cold build + offline run (timed)
+        run: |
+          START_TS=$(date +%s)
+          docker build -t fairmark-hb:ci .
+          mkdir -p ci_results
+          docker run --rm --network none -v "${{ github.workspace }}/ci_results:/tmp/results" fairmark-hb:ci
+          ELAPSED=$(( $(date +%s) - START_TS ))
+          echo "Docker build+run elapsed: ${ELAPSED}s"
+          [ "$ELAPSED" -le 180 ] || { echo "ERROR: exceeded 180s"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results
+          path: ci_results/
+      - name: Lint, type-check and full suite (incl. slow)
+        run: docker run --rm --network none fairmark-hb:ci sh -c ".venv/bin/ruff check src tests && .venv/bin/mypy src && .venv/bin/pytest -q"
