@@ -67,7 +67,7 @@ FairMark-HB predicts credit spreads for thinly traded fixed-income instruments, 
 | Fast tests | `make test` | Unit, edge, `I1` (3-seed), `I2` shock, `I3..I12` | Fast invariant verification (`< 30s`) |
 | Slow tests | `make test-slow` | `I1` (20-seed) + `I13` corrupted ML | Heavy statistical & adversarial stress checks |
 | Lint & types | `make lint` | `ruff` + non-strict `mypy src` | Static quality gate |
-| UI (optional) | `make ui` | Streamlit explorer (`[project.optional-dependencies] ui`) | Interactive bond quote, comps, shock slider, drift alarm tab |
+| UI (optional) | `make ui` | Streamlit explorer (`[project.optional-dependencies] ui`) | Interactive bond quote, comps, shock slider, drift alarm, CSV upload & print guard |
 
 ---
 
@@ -76,11 +76,23 @@ FairMark-HB predicts credit spreads for thinly traded fixed-income instruments, 
 Run FairMark-HB on any out-of-sample CSV bond universe and trade tape:
 
 ```bash
-python -m src.cli quote-csv --bonds bonds.csv --trades trades.csv --out quotes.csv
+python -m src.cli quote-csv --bonds bonds.csv --trades trades.csv --out quotes.csv \
+  [--as-of T] [--default-unknown-sector Industrials] [--robust-prints]
 ```
 
-Optional `--as-of T` quotes the entire `bonds.csv` universe at timestamp `T` after replaying all trades `< T`.
-
-- **`bonds.csv`**: `bond_id` (int), `issuer_id` (int), `sector` (0..5 or `Financials|Industrials|Energy|Utilities|Technology|Healthcare`), `rating` (0..6 or `AAA|AA|A|BBB|BB|B|CCC`), `tenor_years` (float), `coupon_pct` (float), optional `day_count` (`ACT/365|ACT/360|30/360`).
+- `--as-of T`: quotes the entire `bonds.csv` universe at timestamp `T` after replaying all trades `< T`.
+- `--default-unknown-sector SECTOR`: optional fallback sector for unseen sector names (flagged `low_evidence`; omitted by default so invalid sectors quarantine cleanly to `rejected_rows.csv`).
+- `--robust-prints`: enables [`PrintGuardConfig`](src/config.py) to quarantine extreme isolated outlier prints before updating bond/peer anchors.
+- **`bonds.csv`**: `bond_id` (int), `issuer_id` (int), `sector` (0..5, canonical names in `SECTOR_NAMES`, or common aliases such as `Finance`, `Tech`, `Oil & Gas`, `Health Care`), `rating` (0..6, `AAA..CCC` with optional `+/-` notches, or `NR`/unknown mapped to `CCC` as `low_evidence`), `tenor_years` (float), `coupon_pct` (float), optional `day_count` (`ACT/365|ACT/360|30/360`).
 - **`trades.csv`**: `bond_id` (int), `timestamp` (float), `spread_bps` (float), optional `event_seq` (int).
-- **`quotes.csv` (output)**: `timestamp`, `bond_id`, `bucket`, `spread_lo_bps`, `spread_point_bps`, `spread_hi_bps`, `price_lo`, `price_point`, `price_hi`, `mu_comps_bps`, `mu_p_bps`, `sd_p_bps`, `delta_ml_bps`, `n_eff`, `abstain`, `confidence_tag`, `ml_clipped`, `ml_rejected`, `layers_fired`.
+- **`quotes.csv` (output)**: `event_seq` / `observed_spread_bps` (chronological mode), `timestamp`, `bond_id`, `bucket`, `spread_lo_bps`, `spread_point_bps`, `spread_hi_bps`, `price_lo`, `price_point`, `price_hi`, `mu_comps_bps`, `mu_p_bps`, `sd_p_bps`, `delta_ml_bps`, `n_eff`, `abstain`, `low_evidence`, `confidence_tag`, `ml_clipped`, `ml_rejected`, `layers_fired`.
+
+---
+
+## Batch Throughput & CI Verification
+
+- **Linear chunked `quote_batch` scaling** (machine-dependent local Windows run, `1,000`-bond universe, `t = 60.0`):
+  - `1,000` queries: `0.072 s` (`13,797 bonds/sec`)
+  - `10,000` queries: `0.744 s` (`13,433 bonds/sec`)
+  - `50,000` queries: `3.554 s` (`14,067 bonds/sec`)
+- **CI (`.github/workflows/ci.yml` on `ubuntu-latest`):** Cold Docker build + offline `--network none` run completed in `83 s` (`<= 180 s`), followed by `ruff`, `mypy`, and full `pytest` (including `@pytest.mark.slow`) in `80 s`.
