@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.config import FULL_PROFILE, RUN_PROFILE, EngineConfig
+from src.config import FULL_PROFILE, RUN_PROFILE, EngineConfig, PrintGuardConfig
 from src.data.loader import load_csv_world_with_report
 from src.data.world import TradeEvent
 from src.engine import EngineState, build_snapshot_for_quote, observe, quote, refit_ml
@@ -24,11 +24,15 @@ def run_csv_pipeline(
     out_csv: Path,
     refit_every_days: int = 20,
     as_of: float | None = None,
+    default_unknown_sector: str | None = None,
     cfg: EngineConfig = _DEFAULT_ENGINE_CFG,
 ) -> Path:
     """Replay trades chronologically and emit auditable quotes to `out_csv`."""
     universe, trades, load_report = load_csv_world_with_report(
-        bonds_csv, trades_csv, day_count=cfg.pricing.default_day_count
+        bonds_csv,
+        trades_csv,
+        day_count=cfg.pricing.default_day_count,
+        default_unknown_sector=default_unknown_sector,
     )
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     if not load_report.rejected_rows.empty:
@@ -41,7 +45,7 @@ def run_csv_pipeline(
     if load_report.low_evidence_bond_ids:
         print(
             f"WARNING: {len(load_report.low_evidence_bond_ids)} bond(s) mapped from NR/unknown "
-            "rating to default (flagged low_evidence)",
+            "rating or sector to default (flagged low_evidence)",
             file=sys.stderr,
         )
 
@@ -202,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     csv_p.add_argument("--out", type=Path, required=True)
     csv_p.add_argument("--refit-days", type=int, default=20)
     csv_p.add_argument("--as-of", type=float, default=None)
+    csv_p.add_argument("--default-unknown-sector", type=str, default=None)
+    csv_p.add_argument("--robust-prints", action="store_true")
 
     args = parser.parse_args(argv)
     cfg = EngineConfig()
@@ -223,13 +229,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "quote-csv":
+        csv_cfg = (
+            EngineConfig(print_guard=PrintGuardConfig(enabled=True))
+            if args.robust_prints
+            else cfg
+        )
         out = run_csv_pipeline(
             bonds_csv=args.bonds,
             trades_csv=args.trades,
             out_csv=args.out,
             refit_every_days=args.refit_days,
             as_of=args.as_of,
-            cfg=cfg,
+            default_unknown_sector=args.default_unknown_sector,
+            cfg=csv_cfg,
         )
         print(f"Wrote {out}")
         return 0
