@@ -1,15 +1,15 @@
-**Problem Statement:** Problem 2 – Illiquid Asset Valuation & Uncertainty Calibration  
+**Submission Header:** Problem 2 – Illiquid Asset Valuation & Uncertainty Calibration  
 **Candidate Name:** Ridhima Sharma  
-**Registration Number:** 23BAI11404  
-**GitHub Repository:** https://github.com/RidhimaSharma11404/Fair-Mark  
-**Target Branch:** `main` (code-freeze release)  
+**Institution & Roll Identifier:** 23BAI11404  
+**GitHub Repository Link:** https://github.com/RidhimaSharma11404/yubi-challenge-23bai11404  
+**Target Commit Hash:** 4817e42  
 
 ---
 
 ## 1. Problem Definition
 Thinly traded fixed-income instruments trade infrequently, leaving point marks noisy and uncalibrated across regime shifts. Production valuation requires predicting the next observed trade spread strictly from prior history (`ts < t`), adapting uncertainty to stale anchors and heavy-tailed shocks, and mapping spread bounds deterministically to bond prices without lookahead or latent-state leakage.
 
-## 2. Solution Approach & Desk Use Case
+## 2. Solution Approach with Use Case
 FairMark-HB delivers auditable desk marks, risk bands, and peer provenance for illiquid corporate bonds:
 1. **L1 Comps (`src/comps.py`)**: Computes vectorized feature-distance and freshness weights across peer trades strictly `< t` (target excluded), yielding top-`k` mean `mu_comps`, variance `var_comps`, and effective sample size `n_eff`.
 2. **L2 Hierarchy (`src/hierarchy.py`)**: Shrinks `(sector, rating)` cell priors toward the global prior and applies conjugate Normal-Normal fusion with L1 comps and age-decayed own-trade anchor (`sigma0^2 + gamma * age`), returning `(mu_p, sd_p)`.
@@ -20,9 +20,9 @@ FairMark-HB delivers auditable desk marks, risk bands, and peer provenance for i
 **Trade-off:** Normal-Normal fusion assumes prior/comps independence (`sd_p` is optimistic); L3 conformal absorbs this miscalibration.
 
 ## 3. User Interface Design
-An offline Streamlit app (`make ui`, `src/app.py`) provides four tabs: **Valuation** (fair price, 80%/90%/95% uncertainty bands, posterior-SD multiplier readout, comps provenance), **Stress** (`+bps` market-shock slider and ACI re-widening curve), **Calibration** (`>5 pt` rolling bucket drift monitor), and **Book** (portfolio mark-to-market summary).
+An offline Streamlit app (`make ui`, `src/app.py`) provides four views (**Valuation**, **Stress**, **Calibration**, **Book**) with an interactive **Upload Out-of-Sample CSV** mode and optional **Adversarial Print Guard**.
 
-## 4. System Architecture & Engineering Design
+## 4. System Architecture & Technical Approach
 Engine state (`EngineState`) mutates only inside `observe(trade)`, keeping `quote(state, bond, t)` pure. Struct-of-arrays (`BondUniverse`, `TradeTape`) enable chunked `argpartition` + `lexsort` batch pricing (`quote_batch`). Observable buckets (`liquid`, `semi_liquid`, `illiquid`) derive solely from 30-day trailing trade counts and recency. Deterministic LightGBM (`n_estimators=200, lr=0.05, num_leaves=15, min_child_samples=50, n_jobs=1, deterministic=True`) fits small snapshots faster than neural nets, while Mondrian ACI handles non-exchangeable series without MCMC overhead.
 
 ## 5. Invariants, Concurrency & Edge Conditions
@@ -30,7 +30,7 @@ Automated suites (`tests/`) enforce `I1`–`I13`:
 - **I1/I2**: Per-bucket 90% coverage across 3 and 20 seeds; `+150 bps` shock recovery faster than static conformal.
 - **I3/I4**: Hypothesis proofs for `lo <= point <= hi`, `price > 0`, and strict spread-price monotonicity.
 - **I5/I6/I7**: Posterior `sd <= prior sd`; `sd` non-decreasing with trade age; empty cell returns global prior exactly.
-- **I8/I9/I10**: `NoLookaheadStore` raises on `ts >= t`; identical SHA-256 rounded replay hashes; with no comps or no trades, point spread and price are always finite, while interval bounds may be infinite while a bucket has `< 20` calibration scores (tagged `UNCALIBRATED`/`ABSTAIN`). Unrated (`NR`)/unknown CSV ratings conservatively default to `CCC` (`low_evidence`), capping confidence at `LOW`.
+- **I8/I9/I10**: `NoLookaheadStore` raises on `ts >= t`; identical SHA-256 rounded replay hashes; with no comps or no trades, point spread and price are always finite, while interval bounds may be infinite while a bucket has `< 20` calibration scores (tagged `UNCALIBRATED`/`ABSTAIN`). Unrated (`NR`)/unknown CSV ratings conservatively default to `CCC` (`low_evidence`), capping confidence at `LOW`. Optional `--default-unknown-sector` handles unseen sectors under the same cap; optional `--robust-prints` isolates extreme wash prints (`> max(250 bps, 6 * sd_p)`).
 - **I11/I12/I13**: Bounded `|delta| <= c * sd_p`; OOD/NaN/`None` match L2 identically; corrupted ML holds ~90% coverage.
 
 ## 6. Empirical Benchmarks & Performance Metrics
@@ -44,7 +44,7 @@ Measured on `run` profile (`850` bonds, `140` days, seeds `100..102`, `30d` burn
 ## 7. Trade-Off Analysis & Scalability Limits
 Closed-form Bayesian fusion + symmetric conformal scores trade quantile skewness for determinism and `I5`–`I7` provability; synthetic-only validation leaves real arrival-selection correlation untested. At `10x` scale (`50k` bonds), exact `O(N)` comps scans bottleneck throughput, motivating `(sector, rating)` partitioned ANN indexing with shard-local single-writer ACI state.
 
-## 8. Engineering Verification & AI Audit Log
-AI-assisted coding supported scaffolding and documentation review; all quantitative logic and invariant suites were independently verified.
+## 8. AI Assistance Audit Log (Mandatory)
+Constructed with Gemini LLM engineering assistance for code scaffolding, test design, and documentation review; all quantitative logic and invariant checks were independently audited.
 - **Bug 1 (`argpartition` tie instability)**: Initial `np.argpartition` risked tie divergence at the `k`-th boundary; resolved via `k+1` partitioning and `np.lexsort((bond_id, dist))` fallback.
 - **Bug 2 (Sanity generator scope)**: `include_nonlinear_terms=False` left `tenor_effect`/`coupon_effect` active; isolated in `src/data/generator.py`.
