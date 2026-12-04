@@ -2,7 +2,7 @@
 **Candidate Name:** Ridhima Sharma  
 **Institution & Roll Identifier:** 23BAI11404  
 **GitHub Repository Link:** https://github.com/RidhimaSharma11404/yubi-challenge-23bai11404  
-**Target Commit Hash:** 4817e42  
+**Target Commit Hash:** c075efb  
 
 ---
 
@@ -20,7 +20,7 @@ FairMark-HB delivers auditable desk marks, risk bands, and peer provenance for i
 **Trade-off:** Normal-Normal fusion assumes prior/comps independence (`sd_p` is optimistic); L3 conformal absorbs this miscalibration.
 
 ## 3. User Interface Design
-An offline Streamlit app (`make ui`, `src/app.py`) provides four views (**Valuation**, **Stress**, **Calibration**, **Book**) with an interactive **Upload Out-of-Sample CSV** mode and optional **Adversarial Print Guard**.
+An offline-capable Streamlit app (`make ui`, `src/app.py`; live demo: https://yubi-challenge-23bai11404-mqp2jrezfwvlyd2ahmpvy2.streamlit.app/) provides four views (**Valuation**, **Stress**, **Calibration**, **Book**) with an interactive **Upload Out-of-Sample CSV** mode and optional **Adversarial Print Guard**.
 
 ## 4. System Architecture & Technical Approach
 Engine state (`EngineState`) mutates only inside `observe(trade)`, keeping `quote(state, bond, t)` pure. Struct-of-arrays (`BondUniverse`, `TradeTape`) enable chunked `argpartition` + `lexsort` batch pricing (`quote_batch`). Observable buckets (`liquid`, `semi_liquid`, `illiquid`) derive solely from 30-day trailing trade counts and recency. Deterministic LightGBM (`n_estimators=200, lr=0.05, num_leaves=15, min_child_samples=50, n_jobs=1, deterministic=True`) fits small snapshots faster than neural nets, while Mondrian ACI handles non-exchangeable series without MCMC overhead.
