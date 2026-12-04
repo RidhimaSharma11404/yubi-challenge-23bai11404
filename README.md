@@ -2,6 +2,8 @@
 
 Yubi Engineering Campus Challenge — **Problem Statement 2: Illiquid Asset Valuation & Uncertainty Calibration**.
 
+**Live Demo (Streamlit):** https://yubi-challenge-23bai11404-mqp2jrezfwvlyd2ahmpvy2.streamlit.app/ *(deployed from the [`deploy`](../../tree/deploy) branch)*
+
 FairMark-HB predicts credit spreads for thinly traded fixed-income instruments, fuses local comparable-bond evidence with a hierarchical Bayesian prior and a walk-forward LightGBM residual layer, calibrates distribution-free prediction intervals per observable liquidity bucket via Mondrian Adaptive Conformal Inference (ACI), and maps spread intervals to clean prices via deterministic cash-flow discounting.
 
 > **Validation Scope**: All quantitative benchmarks in this repository are validated on **synthetic market generators** (`G1` and `G2`) and report **long-run marginal coverage per liquidity bucket** (not instantaneous, finite-sample, or per-issuer coverage). Real-market validation is out of scope; an unseen-data CSV loader & CLI are provided for out-of-sample evaluation.
@@ -67,7 +69,7 @@ FairMark-HB predicts credit spreads for thinly traded fixed-income instruments, 
 | Fast tests | `make test` | Unit, edge, `I1` (3-seed), `I2` shock, `I3..I12` | Fast invariant verification (`< 30s`) |
 | Slow tests | `make test-slow` | `I1` (20-seed) + `I13` corrupted ML | Heavy statistical & adversarial stress checks |
 | Lint & types | `make lint` | `ruff` + non-strict `mypy src` | Static quality gate |
-| UI (optional) | `make ui` | Streamlit explorer (`[project.optional-dependencies] ui`) | Interactive bond quote, comps, shock slider, drift alarm, CSV upload & print guard |
+| UI (optional) | `make ui` | Streamlit explorer ([live demo](https://yubi-challenge-23bai11404-mqp2jrezfwvlyd2ahmpvy2.streamlit.app/)) | Interactive bond quote, comps, shock slider, drift alarm, CSV upload & print guard |
 
 ---
 
