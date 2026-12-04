@@ -8,16 +8,19 @@ functions (`quote`, `quote_batch`, `observe`, `refit_ml`) and baselines
 from __future__ import annotations
 
 import math
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import streamlit as st
 
 from src.baselines import StaticConformalTracker
-from src.config import BUCKET_NAMES, RATING_NAMES, SECTOR_NAMES, EngineConfig
+from src.config import BUCKET_NAMES, RATING_NAMES, SECTOR_NAMES, EngineConfig, PrintGuardConfig
 from src.data.generator import G1Config, generate_g1
-from src.data.world import SyntheticWorld, TradeEvent
+from src.data.loader import load_csv_world_with_report
+from src.data.world import BondUniverse, TradeEvent, TradeTape
 from src.engine import BatchQuotes, EngineState, Quote, observe, quote, quote_batch, refit_ml
 
 CONFIDENCE_DISPLAY: dict[str, str] = {
@@ -37,96 +40,107 @@ class SimulationBundle:
     shock_bps: float
     shock_day: int
     t_query: float
-    world: SyntheticWorld
+    universe: BondUniverse
     state: EngineState
     reliability_df: pd.DataFrame
     static_vs_aci_df: pd.DataFrame
     aci_trace_df: pd.DataFrame
     bond_sparklines: dict[int, list[float]]
     book_batch: BatchQuotes
+    is_synthetic: bool = True
+    load_summary: str = ""
 
 
-@st.cache_resource(show_spinner="Running FairMark-HB causal market replay...")
-def run_ui_simulation(
-    seed: int,
+def _replay_market(
+    universe: BondUniverse,
+    trades: TradeTape,
+    cfg: EngineConfig,
+    *,
+    seed: int = 0,
     shock_bps: float = 0.0,
-    n_bonds: int = 400,
-    n_days: int = 120,
     shock_day: int = 75,
-    burn_in_days: int = 30,
+    burn_in_t: float = 30.0,
+    compare_start_t: float = 30.0,
+    trace_start_t: float = 40.0,
+    t_query: float = 120.0,
+    n_days_for_synthetic: int | None = None,
+    is_synthetic: bool = True,
+    load_summary: str = "",
 ) -> SimulationBundle:
-    """Replay synthetic market day-by-day using the production engine."""
-    cfg = EngineConfig()
-    eff_shock_day = shock_day if shock_bps > 0.0 else None
-    world = generate_g1(
-        G1Config(
-            n_bonds=n_bonds,
-            n_days=n_days,
-            seed=int(seed),
-            shock_day=eff_shock_day,
-            shock_bps=float(shock_bps),
-            shock_vol_mult=1.8 if shock_bps > 0.0 else 1.0,
-        )
-    )
-    state = EngineState(world.universe, cfg)
+    """Run causal day/timestamp-batched replay for synthetic or CSV bond markets."""
+    state = EngineState(universe, cfg)
     static_tracker = StaticConformalTracker(cfg=cfg.conformal)
     levels = cfg.conformal.levels
 
-    trades = world.trades
-    day_ints = trades.timestamp.astype(np.int64)
-    day_boundaries: dict[int, tuple[int, int]] = {}
-    if trades.n_trades > 0:
-        unique_days, start_idx, counts = np.unique(
-            day_ints, return_index=True, return_counts=True
-        )
-        for d_val, s_i, c_i in zip(unique_days, start_idx, counts, strict=True):
-            day_boundaries[int(d_val)] = (int(s_i), int(s_i + c_i))
-
-    # Recording accumulators (strictly from engine/baseline issued intervals)
     aci_hits: dict[tuple[str, float], list[int]] = {
         (b, lvl): [] for b in BUCKET_NAMES for lvl in levels
     }
     static_hits_90: dict[str, list[int]] = {b: [] for b in BUCKET_NAMES}
     aci_hits_90_post: dict[str, list[int]] = {b: [] for b in BUCKET_NAMES}
     aci_trace_rows: list[dict[str, object]] = []
-    sparklines: dict[int, list[float]] = {int(bid): [] for bid in world.universe.bond_id}
+    sparklines: dict[int, list[float]] = {int(bid): [] for bid in universe.bond_id}
 
     frozen_static = False
-    compare_start_day = shock_day if shock_bps > 0.0 else burn_in_days
+    last_refit_ts = -float("inf")
 
-    for d in range(n_days):
-        if not frozen_static and d >= burn_in_days:
+    if n_days_for_synthetic is not None:
+        day_ints = trades.timestamp.astype(np.int64)
+        day_boundaries: dict[int, tuple[int, int]] = {}
+        if trades.n_trades > 0:
+            unique_days, start_idx, counts = np.unique(
+                day_ints, return_index=True, return_counts=True
+            )
+            for d_val, s_i, c_i in zip(unique_days, start_idx, counts, strict=True):
+                day_boundaries[int(d_val)] = (int(s_i), int(s_i + c_i))
+        steps: list[tuple[float, int, int]] = [
+            (float(d), day_boundaries[d][0], day_boundaries[d][1]) if d in day_boundaries else (float(d), 0, 0)
+            for d in range(n_days_for_synthetic)
+        ]
+    else:
+        steps = []
+        idx = 0
+        m = trades.n_trades
+        while idx < m:
+            ts_val = float(trades.timestamp[idx])
+            end = idx + 1
+            while end < m and float(trades.timestamp[end]) == ts_val:
+                end += 1
+            steps.append((ts_val, idx, end))
+            idx = end
+
+    scenario_label = f"+{int(shock_bps)} bps" if shock_bps > 0 else "Baseline (0 bps)"
+
+    for step_ts, s_idx, e_idx in steps:
+        if not frozen_static and step_ts >= burn_in_t:
             static_tracker.freeze_calibration()
             state.calibrate_tag_thresholds()
             frozen_static = True
 
-        if d >= 15 and d % 20 == 0:
-            refit_ml(state, float(d))
+        if step_ts - last_refit_ts >= 20.0 and len(state.ml_rows) >= cfg.residual.min_train_rows:
+            if refit_ml(state, step_ts):
+                last_refit_ts = step_ts
 
-        # Record daily ACI multiplier & implied width scaling trace for Stress chart
-        if d >= 40:
+        if step_ts >= trace_start_t:
             for b in BUCKET_NAMES:
                 qm = state.conformal.get_radius_multiplier(b, 0.90)
                 if math.isfinite(qm):
                     aci_trace_rows.append(
                         {
-                            "day": d,
+                            "day": step_ts,
                             "bucket": b,
                             "q_multiplier": float(qm),
-                            "scenario": f"+{int(shock_bps)} bps" if shock_bps > 0 else "Baseline (0 bps)",
+                            "scenario": scenario_label,
                         }
                     )
 
-        if d not in day_boundaries:
+        if e_idx <= s_idx:
             continue
 
-        s_idx, e_idx = day_boundaries[d]
         day_bond_ids = trades.bond_id[s_idx:e_idx]
         day_bond_indices = np.array(
             [state.bond_id_to_idx[int(bid)] for bid in day_bond_ids], dtype=np.int64
         )
-        day_ts = float(d)
-        batch_q = quote_batch(state, day_bond_indices, t=day_ts)
+        batch_q = quote_batch(state, day_bond_indices, t=step_ts)
 
         q_mult_today = {
             (b, lvl): state.conformal.get_radius_multiplier(b, lvl)
@@ -152,12 +166,12 @@ def run_ui_simulation(
                     hw = qm * scale
                     bounds_by_lvl[lvl] = (mu_a - hw, mu_a + hw)
 
-            if d >= burn_in_days:
+            if step_ts >= burn_in_t:
                 for lvl in levels:
                     lo_l, hi_l = bounds_by_lvl[lvl]
                     aci_hits[(bucket, lvl)].append(1 if (lo_l <= y_obs <= hi_l) else 0)
 
-            if d >= compare_start_day:
+            if step_ts >= compare_start_t:
                 lo_s, hi_s = static_tracker.predict_bounds(bucket, mu_a, sd_p, 0.90)
                 static_hits_90[bucket].append(1 if (lo_s <= y_obs <= hi_s) else 0)
                 lo_a, hi_a = bounds_by_lvl[0.90]
@@ -165,7 +179,7 @@ def run_ui_simulation(
 
             issued_proxy = Quote(
                 bond_id=b_id,
-                t=day_ts,
+                t=step_ts,
                 bucket=bucket,
                 spread_lo=bounds_by_lvl[0.90][0],
                 spread_point=mu_a,
@@ -198,12 +212,12 @@ def run_ui_simulation(
                 trade=TradeEvent(
                     event_seq=int(trades.event_seq[g_i]),
                     bond_id=b_id,
-                    timestamp=day_ts,
+                    timestamp=step_ts,
                     spread_bps=y_obs,
                 ),
                 issued_quote=issued_proxy,
                 snapshot_features=batch_q.features[local_i],
-                record_calibration_sd=(d < burn_in_days),
+                record_calibration_sd=(step_ts < burn_in_t),
             )
             static_tracker.observe(bucket, y_obs, mu_a, sd_p)
             hist_list = sparklines[b_id]
@@ -211,7 +225,6 @@ def run_ui_simulation(
             if len(hist_list) > 20:
                 del hist_list[0]
 
-    # Build reliability dataframe
     rel_rows: list[dict[str, object]] = []
     for b in BUCKET_NAMES:
         for lvl in levels:
@@ -236,7 +249,6 @@ def run_ui_simulation(
             )
     reliability_df = pd.DataFrame(rel_rows)
 
-    # Static vs ACI side-by-side 90% coverage dataframe
     comp_rows: list[dict[str, object]] = []
     for b in BUCKET_NAMES:
         s_h = static_hits_90[b]
@@ -259,8 +271,7 @@ def run_ui_simulation(
         )
     static_vs_aci_df = pd.DataFrame(comp_rows)
 
-    t_query = float(n_days)
-    all_indices = np.arange(world.universe.n_bonds, dtype=np.int64)
+    all_indices = np.arange(universe.n_bonds, dtype=np.int64)
     book_batch = quote_batch(state, all_indices, t=t_query)
 
     return SimulationBundle(
@@ -268,25 +279,118 @@ def run_ui_simulation(
         shock_bps=float(shock_bps),
         shock_day=shock_day,
         t_query=t_query,
-        world=world,
+        universe=universe,
         state=state,
         reliability_df=reliability_df,
         static_vs_aci_df=static_vs_aci_df,
         aci_trace_df=pd.DataFrame(aci_trace_rows),
         bond_sparklines=sparklines,
         book_batch=book_batch,
+        is_synthetic=is_synthetic,
+        load_summary=load_summary,
+    )
+
+
+@st.cache_resource(show_spinner="Running FairMark-HB causal market replay...")
+def run_ui_simulation(
+    seed: int,
+    shock_bps: float = 0.0,
+    n_bonds: int = 400,
+    n_days: int = 120,
+    shock_day: int = 75,
+    burn_in_days: int = 30,
+    robust_prints: bool = False,
+) -> SimulationBundle:
+    """Replay synthetic market day-by-day using the production engine."""
+    cfg = EngineConfig(print_guard=PrintGuardConfig(enabled=robust_prints))
+    eff_shock_day = shock_day if shock_bps > 0.0 else None
+    world = generate_g1(
+        G1Config(
+            n_bonds=n_bonds,
+            n_days=n_days,
+            seed=int(seed),
+            shock_day=eff_shock_day,
+            shock_bps=float(shock_bps),
+            shock_vol_mult=1.8 if shock_bps > 0.0 else 1.0,
+        )
+    )
+    return _replay_market(
+        universe=world.universe,
+        trades=world.trades,
+        cfg=cfg,
+        seed=int(seed),
+        shock_bps=float(shock_bps),
+        shock_day=shock_day,
+        burn_in_t=float(burn_in_days),
+        compare_start_t=float(shock_day if shock_bps > 0.0 else burn_in_days),
+        trace_start_t=40.0,
+        t_query=float(n_days),
+        n_days_for_synthetic=n_days,
+        is_synthetic=True,
+    )
+
+
+@st.cache_data(show_spinner="Running FairMark-HB on uploaded CSV market...")
+def run_ui_csv_simulation(
+    bonds_bytes: bytes,
+    trades_bytes: bytes,
+    *,
+    robust_prints: bool = False,
+    fallback_unknown_sector: bool = True,
+) -> SimulationBundle:
+    """Replay out-of-sample uploaded CSV bond and trade files."""
+    cfg = EngineConfig(print_guard=PrintGuardConfig(enabled=robust_prints))
+    default_sec = "Industrials" if fallback_unknown_sector else None
+    with tempfile.TemporaryDirectory() as tmpdir:
+        b_path = Path(tmpdir) / "bonds.csv"
+        t_path = Path(tmpdir) / "trades.csv"
+        b_path.write_bytes(bonds_bytes)
+        t_path.write_bytes(trades_bytes)
+        universe, trades, report = load_csv_world_with_report(
+            b_path,
+            t_path,
+            day_count=cfg.pricing.default_day_count,
+            default_unknown_sector=default_sec,
+        )
+
+    if trades.n_trades > 0:
+        t_min = float(trades.timestamp[0])
+        t_max = float(trades.timestamp[-1])
+        span = max(0.0, t_max - t_min)
+        burn_in_t = t_min + 0.25 * span
+        t_query = t_max + 1.0
+    else:
+        burn_in_t = 0.0
+        t_query = 1.0
+
+    summary = (
+        f"Loaded {universe.n_bonds} bonds, {trades.n_trades} trades "
+        f"(quarantined rows: {len(report.rejected_rows)}, "
+        f"low-evidence bonds: {len(report.low_evidence_bond_ids)})."
+    )
+    return _replay_market(
+        universe=universe,
+        trades=trades,
+        cfg=cfg,
+        burn_in_t=burn_in_t,
+        compare_start_t=burn_in_t,
+        trace_start_t=burn_in_t,
+        t_query=t_query,
+        n_days_for_synthetic=None,
+        is_synthetic=False,
+        load_summary=summary,
     )
 
 
 def get_single_bond_quote(bundle: SimulationBundle, bond_idx: int) -> Quote:
     """Call pure `engine.quote` for the selected bond at `bundle.t_query`."""
-    spec = bundle.world.universe.bond_spec(bond_idx)
+    spec = bundle.universe.bond_spec(bond_idx)
     return quote(bundle.state, spec, bundle.t_query)
 
 
 def build_comps_dataframe(bundle: SimulationBundle, q: Quote) -> pd.DataFrame:
     """Format comparable bonds of `q` with plain-language columns."""
-    u = bundle.world.universe
+    u = bundle.universe
     rows: list[dict[str, object]] = []
     for cid, cw in zip(q.comp_bond_ids, q.comp_weights, strict=True):
         c_idx = bundle.state.bond_id_to_idx[int(cid)]
@@ -306,7 +410,7 @@ def build_comps_dataframe(bundle: SimulationBundle, q: Quote) -> pd.DataFrame:
 
 def build_book_dataframe(bundle: SimulationBundle) -> pd.DataFrame:
     """Build the full universe book table from `bundle.book_batch`."""
-    u = bundle.world.universe
+    u = bundle.universe
     st_eng = bundle.state
     batch = bundle.book_batch
     t_q = bundle.t_query
@@ -320,10 +424,14 @@ def build_book_dataframe(bundle: SimulationBundle) -> pd.DataFrame:
         is_inf = math.isinf(lo) or math.isinf(hi)
         sd_p = float(batch.sd_p[i])
 
+        is_low_ev = u.low_evidence is not None and bool(u.low_evidence[i])
+
         if abstain:
             tag_key = "ABSTAIN"
         elif is_inf:
             tag_key = "UNCALIBRATED"
+        elif is_low_ev:
+            tag_key = "LOW"
         elif sd_p <= st_eng.tag_high_sd_bps:
             tag_key = "HIGH"
         elif sd_p <= st_eng.tag_low_sd_bps:
