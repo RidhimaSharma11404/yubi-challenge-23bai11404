@@ -469,45 +469,8 @@ def main() -> None:
     )
 
     with st.sidebar:
-        st.header("Global Settings")
-        source_mode = st.radio(
-            "Market Data Source",
-            options=["Synthetic Market (G1)", "Upload Out-of-Sample CSV"],
-            index=0,
-        )
-        robust_prints = st.checkbox(
-            "Adversarial Print Guard",
-            value=False,
-            help="Quarantines extreme isolated outlier prints before updating bond and peer state.",
-        )
-
-        bonds_upload = None
-        trades_upload = None
-        fallback_sector = True
-        seed = 100
-        if source_mode == "Synthetic Market (G1)":
-            seed = int(
-                st.number_input(
-                    "Market Simulation Seed",
-                    min_value=0,
-                    max_value=999,
-                    value=100,
-                    step=1,
-                    help="Deterministic PCG64 seed controlling synthetic universe and trade arrivals.",
-                )
-            )
-        else:
-            bonds_upload = st.file_uploader("Upload bonds.csv", type=["csv"])
-            trades_upload = st.file_uploader("Upload trades.csv", type=["csv"])
-            fallback_sector = st.checkbox(
-                "Map unknown sectors to fallback",
-                value=True,
-                help="Maps unseen sector names to Industrials (flagged low_evidence) instead of dropping rows.",
-            )
-
-        st.divider()
+        st.header("FairMark-HB Engine")
         st.caption(
-            "**FairMark-HB Engine**\n\n"
             "• L1 Comparable Bonds\n"
             "• L2 Hierarchical Bayes\n"
             "• L2.5 Walk-Forward LightGBM\n"
@@ -516,11 +479,57 @@ def main() -> None:
 
     st.title("FairMark-HB · Illiquid Bond Valuation")
 
+    with st.container(border=True):
+        c_src, c_opt1, c_opt2 = st.columns([2.2, 1.4, 1.4])
+        with c_src:
+            source_mode = st.radio(
+                "Market Data Source",
+                options=["Synthetic Market (G1)", "Upload Out-of-Sample CSV"],
+                horizontal=True,
+                index=0,
+            )
+        seed = 100
+        fallback_sector = True
+        with c_opt1:
+            if source_mode == "Synthetic Market (G1)":
+                seed = int(
+                    st.number_input(
+                        "Simulation Seed",
+                        min_value=0,
+                        max_value=999,
+                        value=100,
+                        step=1,
+                        help="Deterministic PCG64 seed controlling synthetic universe and trade arrivals.",
+                    )
+                )
+            else:
+                fallback_sector = st.checkbox(
+                    "Map unknown sectors to fallback",
+                    value=True,
+                    help="Maps unseen sector names to Industrials (flagged low_evidence) instead of dropping rows.",
+                )
+        with c_opt2:
+            st.markdown("<div style='height: 1.6rem'></div>", unsafe_allow_html=True)
+            robust_prints = st.checkbox(
+                "Adversarial Print Guard",
+                value=False,
+                help="Quarantines extreme isolated outlier prints before updating bond and peer state.",
+            )
+
+        bonds_upload = None
+        trades_upload = None
+        if source_mode == "Upload Out-of-Sample CSV":
+            u1, u2 = st.columns(2)
+            with u1:
+                bonds_upload = st.file_uploader("Upload bonds.csv", type=["csv"])
+            with u2:
+                trades_upload = st.file_uploader("Upload trades.csv", type=["csv"])
+
     if source_mode == "Upload Out-of-Sample CSV":
         if bonds_upload is None or trades_upload is None:
             st.info(
                 "Upload both **`bonds.csv`** (`bond_id, issuer_id, sector, rating, tenor_years, coupon_pct`) "
-                "and **`trades.csv`** (`bond_id, timestamp, spread_bps`) in the sidebar to inspect out-of-sample data."
+                "and **`trades.csv`** (`bond_id, timestamp, spread_bps`) above to inspect out-of-sample data."
             )
             return
         try:
