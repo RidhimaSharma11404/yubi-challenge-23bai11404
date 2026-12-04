@@ -1,0 +1,18 @@
+{
+  "git_sha": "unknown",
+  "profile": "run",
+  "seeds": [
+    100,
+    101,
+    102
+  ],
+  "config_hash": "95f2f66238b2d4ed",
+  "output_hash": "d220cfa6b52c8bfb47bd4f399806d4818510cfed0dda35ec180b358b5d6d592c",
+  "environment": {
+    "python": "3.12.10",
+    "numpy": "2.5.5",
+    "lightgbm": "4.7.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 16
+  }
+}
