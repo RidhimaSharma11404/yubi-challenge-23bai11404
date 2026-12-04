@@ -26,6 +26,7 @@ from src.ui.data_service import (
     build_book_dataframe,
     build_comps_dataframe,
     get_single_bond_quote,
+    run_ui_csv_simulation,
     run_ui_simulation,
 )
 
@@ -50,7 +51,7 @@ def _fmt_spread_interval(q: Quote) -> str:
 
 def _render_valuation_tab(bundle: SimulationBundle, selected_idx: int) -> None:
     q = get_single_bond_quote(bundle, selected_idx)
-    u = bundle.world.universe
+    u = bundle.universe
     bond_header = (
         f"**Bond {q.bond_id}** · {SECTOR_NAMES[int(u.sector[selected_idx])]} · "
         f"{RATING_NAMES[int(u.rating[selected_idx])]} · {u.tenor_years[selected_idx]:.1f} yrs · "
@@ -232,6 +233,13 @@ def _render_valuation_tab(bundle: SimulationBundle, selected_idx: int) -> None:
 
 @st.fragment
 def _render_stress_fragment(base_bundle: SimulationBundle, selected_idx: int) -> None:
+    if not base_bundle.is_synthetic:
+        st.info(
+            "Day-75 shock replay uses the synthetic G1 market generator. "
+            "Switch to **Synthetic Market (G1)** in the sidebar to run interactive shock stress tests."
+        )
+        return
+
     with st.container(border=True):
         ctrl_col, info_col = st.columns([2, 3])
         with ctrl_col:
@@ -252,7 +260,11 @@ def _render_stress_fragment(base_bundle: SimulationBundle, selected_idx: int) ->
         shock_bundle = (
             base_bundle
             if shock_bps == 0
-            else run_ui_simulation(seed=base_bundle.seed, shock_bps=float(shock_bps))
+            else run_ui_simulation(
+                seed=base_bundle.seed,
+                shock_bps=float(shock_bps),
+                robust_prints=base_bundle.state.cfg.print_guard.enabled,
+            )
         )
         q_base = get_single_bond_quote(base_bundle, selected_idx)
         q_shock = get_single_bond_quote(shock_bundle, selected_idx)
@@ -458,14 +470,41 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Global Settings")
-        seed = st.number_input(
-            "Market Simulation Seed",
-            min_value=0,
-            max_value=999,
-            value=100,
-            step=1,
-            help="Deterministic PCG64 seed controlling synthetic universe and trade arrivals.",
+        source_mode = st.radio(
+            "Market Data Source",
+            options=["Synthetic Market (G1)", "Upload Out-of-Sample CSV"],
+            index=0,
         )
+        robust_prints = st.checkbox(
+            "Adversarial Print Guard",
+            value=False,
+            help="Quarantines extreme isolated outlier prints before updating bond and peer state.",
+        )
+
+        bonds_upload = None
+        trades_upload = None
+        fallback_sector = True
+        seed = 100
+        if source_mode == "Synthetic Market (G1)":
+            seed = int(
+                st.number_input(
+                    "Market Simulation Seed",
+                    min_value=0,
+                    max_value=999,
+                    value=100,
+                    step=1,
+                    help="Deterministic PCG64 seed controlling synthetic universe and trade arrivals.",
+                )
+            )
+        else:
+            bonds_upload = st.file_uploader("Upload bonds.csv", type=["csv"])
+            trades_upload = st.file_uploader("Upload trades.csv", type=["csv"])
+            fallback_sector = st.checkbox(
+                "Map unknown sectors to fallback",
+                value=True,
+                help="Maps unseen sector names to Industrials (flagged low_evidence) instead of dropping rows.",
+            )
+
         st.divider()
         st.caption(
             "**FairMark-HB Engine**\n\n"
@@ -475,10 +514,33 @@ def main() -> None:
             "• L3 Mondrian ACI"
         )
 
-    bundle = run_ui_simulation(seed=int(seed), shock_bps=0.0)
-    u = bundle.world.universe
-
     st.title("FairMark-HB · Illiquid Bond Valuation")
+
+    if source_mode == "Upload Out-of-Sample CSV":
+        if bonds_upload is None or trades_upload is None:
+            st.info(
+                "Upload both **`bonds.csv`** (`bond_id, issuer_id, sector, rating, tenor_years, coupon_pct`) "
+                "and **`trades.csv`** (`bond_id, timestamp, spread_bps`) in the sidebar to inspect out-of-sample data."
+            )
+            return
+        try:
+            bundle = run_ui_csv_simulation(
+                bonds_bytes=bonds_upload.getvalue(),
+                trades_bytes=trades_upload.getvalue(),
+                robust_prints=robust_prints,
+                fallback_unknown_sector=fallback_sector,
+            )
+        except Exception as exc:
+            st.error(f"Could not load uploaded CSV market: {exc}")
+            return
+        st.caption(bundle.load_summary)
+    else:
+        bundle = run_ui_simulation(seed=seed, shock_bps=0.0, robust_prints=robust_prints)
+
+    if robust_prints and bundle.state.quarantined_prints > 0:
+        st.caption(f"Adversarial Print Guard quarantined {bundle.state.quarantined_prints} extreme print(s).")
+
+    u = bundle.universe
 
     bond_labels = [
         f"Bond {int(u.bond_id[i])} · {SECTOR_NAMES[int(u.sector[i])]} · "
