@@ -152,6 +152,16 @@ class TagConfig:
 
 
 @dataclass(frozen=True)
+class PrintGuardConfig:
+    """Optional causal outlier guard against spoofed or manipulative trade prints."""
+
+    enabled: bool = False
+    min_conformal_scores: int = 20
+    sd_multiplier: float = 6.0
+    min_abs_deviation_bps: float = 250.0
+
+
+@dataclass(frozen=True)
 class EngineConfig:
     """Master configuration bundling all layer configs."""
 
@@ -162,8 +172,12 @@ class EngineConfig:
     conformal: ConformalConfig = ConformalConfig()
     pricing: PricingConfig = PricingConfig()
     tags: TagConfig = TagConfig()
+    print_guard: PrintGuardConfig = PrintGuardConfig()
 
     def config_hash(self) -> str:
         """Return deterministic SHA-256 hex digest of the configuration."""
-        payload = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
+        data = asdict(self)
+        if not self.print_guard.enabled:
+            data.pop("print_guard", None)
+        payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
